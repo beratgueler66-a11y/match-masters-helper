@@ -3,78 +3,405 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Match Masters Zughelfer</title>
+<title>Match Masters Helper</title>
 <style>
-body {
-  background:#111827;
-  color:white;
-  font-family:Arial;
-  padding:15px;
+*{box-sizing:border-box}
+body{
+  background:#111827;color:white;
+  font-family:Arial,sans-serif;
+  padding:15px;margin:0
 }
-main {max-width:700px;margin:auto}
-video {width:100%;border-radius:12px}
-button {
-  padding:14px;
-  margin:5px;
-  border:0;
-  border-radius:10px;
-  background:#60a5fa;
-  font-size:16px;
+main{max-width:700px;margin:auto}
+h2{color:#60a5fa}
+.camera{
+  position:relative;width:100%;
+  overflow:hidden;border-radius:12px;
+  background:#000;line-height:0
 }
-#status {
-  background:#334155;
-  padding:12px;
-  border-radius:10px;
+video{width:100%;height:auto;display:block}
+canvas{
+  position:absolute;inset:0;
+  width:100%;height:100%;
+  touch-action:manipulation
 }
+button{
+  padding:13px;margin:5px 2px;
+  border:0;border-radius:9px;
+  background:#60a5fa;color:#111827;
+  font-size:15px;font-weight:bold
+}
+button:disabled{opacity:.4}
+#status,#result{
+  background:#334155;padding:13px;
+  border-radius:10px;line-height:1.5
+}
+small{color:#cbd5e1}
 </style>
 </head>
 <body>
 <main>
 <h2>🎮 Match Masters Zughelfer</h2>
-<p>Richte die Kamera auf das Spielfeld.</p>
+<p>Richte Handy 2 gerade auf das 7×7-Spielfeld von Handy 1.</p>
 
-<video id="video" autoplay playsinline muted></video>
+<div class="camera">
+  <video id="video" autoplay playsinline muted></video>
+  <canvas id="canvas"></canvas>
+</div>
 
-<br>
-<button id="start">Kamera starten</button>
-<button id="scan" disabled>Zug suchen</button>
-<button id="stop">Kamera stoppen</button>
+<button id="start">📷 Kamera starten</button>
+<button id="scan" disabled>Spielfeld scannen</button>
+<button id="reset">Neu kalibrieren</button>
 
-<p id="status">Bereit</p>
-<p id="result"></p>
+<p id="status">Bereit. Starte zuerst die Kamera.</p>
+<div id="result">Noch kein Zug berechnet.</div>
+<small>
+Hinweis: Dies ist eine experimentelle Farberkennung.
+Spezialsteine, Hindernisse und Effekte können die Erkennung beeinflussen.
+</small>
+</main>
 
 <script>
 const video=document.getElementById("video");
+const canvas=document.getElementById("canvas");
+const ctx=canvas.getContext("2d",{willReadFrequently:true});
 const status=document.getElementById("status");
 const result=document.getElementById("result");
-let stream;
+
+let stream=null;
+let corners=[];
+let board=null;
+let frozen=false;
+
+function message(t){status.textContent=t;}
 
 document.getElementById("start").onclick=async()=>{
-try {
-stream=await navigator.mediaDevices.getUserMedia({
-video:{facingMode:"environment"},
-audio:false
-});
-video.srcObject=stream;
-await video.play();
-document.getElementById("scan").disabled=false;
-status.textContent="Kamera läuft!";
-} catch(e) {
-status.textContent="Kamerafehler: "+e.message;
-}
-};
+  try{
+    stream=await navigator.mediaDevices.getUserMedia({
+      video:{facingMode:{ideal:"environment"}},
+      audio:false
+    });
+    video.srcObject=stream;
+    await video.play();
 
-document.getElementById("stop").onclick=()=>{
-if(stream) stream.getTracks().forEach(t=>t.stop());
-video.srcObject=null;
-status.textContent="Kamera gestoppt";
+    canvas.width=video.videoWidth;
+    canvas.height=video.videoHeight;
+
+    document.getElementById("scan").disabled=false;
+    message("Kamera läuft. Richte sie gerade auf das Spielfeld.");
+  }catch(e){
+    message("Kamerafehler: "+e.message);
+  }
 };
 
 document.getElementById("scan").onclick=()=>{
-status.textContent="Kamerabild aufgenommen. Die automatische Farberkennung muss noch verbessert werden.";
-result.textContent="Bitte kontrolliere das Spielfeld.";
+  if(!video.videoWidth)return;
+
+  canvas.width=video.videoWidth;
+  canvas.height=video.videoHeight;
+  ctx.drawImage(video,0,0,canvas.width,canvas.height);
+
+  corners=[];
+  board=null;
+  frozen=true;
+  result.textContent="";
+
+  message("Tippe auf die linke obere Ecke des Spielfelds.");
 };
+
+document.getElementById("reset").onclick=()=>{
+  corners=[];
+  board=null;
+  frozen=false;
+  ctx.clearRect(0,0,canvas.width,canvas.height);
+  result.textContent="Noch kein Zug berechnet.";
+  message("Bereit für einen neuen Scan.");
+};
+
+canvas.addEventListener("click",e=>{
+  if(!frozen)return;
+
+  const r=canvas.getBoundingClientRect();
+  const x=(e.clientX-r.left)*canvas.width/r.width;
+  const y=(e.clientY-r.top)*canvas.height/r.height;
+
+  corners.push({x,y});
+
+  ctx.fillStyle="#00ff88";
+  ctx.beginPath();
+  ctx.arc(x,y,12,0,Math.PI*2);
+  ctx.fill();
+
+  if(corners.length===1){
+    message("Jetzt auf die rechte untere Ecke des Spielfelds tippen.");
+    return;
+  }
+
+  if(corners.length===2){
+    const a=corners[0],b=corners[1];
+
+    if(b.x-a.x<50||b.y-a.y<50){
+      corners=[];
+      message("Ungültige Auswahl. Bitte erneut scannen.");
+      return;
+    }
+
+    board=readBoard(a,b);
+    drawGrid(a,b);
+    findBestMove(board,a,b);
+  }
+});
+
+function readBoard(a,b){
+  const grid=[];
+  const w=(b.x-a.x)/7;
+  const h=(b.y-a.y)/7;
+
+  for(let row=0;row<7;row++){
+    grid[row]=[];
+
+    for(let col=0;col<7;col++){
+      const cx=a.x+(col+.5)*w;
+      const cy=a.y+(row+.5)*h;
+
+      const size=5;
+      const data=ctx.getImageData(
+        Math.max(0,Math.round(cx-size/2)),
+        Math.max(0,Math.round(cy-size/2)),
+        size,size
+      ).data;
+
+      let rr=0,gg=0,bb=0,n=0;
+
+      for(let i=0;i<data.length;i+=4){
+        rr+=data[i];
+        gg+=data[i+1];
+        bb+=data[i+2];
+        n++;
+      }
+
+      grid[row][col]=[
+        rr/n,gg/n,bb/n
+      ];
+    }
+  }
+
+  return clusterColors(grid);
+}
+
+// Gruppiert ähnliche Farben automatisch.
+function clusterColors(grid){
+  const points=grid.flat();
+  const centers=[points[0]];
+
+  while(centers.length<5){
+    let best=null,bestDist=-1;
+
+    for(const p of points){
+      const d=Math.min(...centers.map(c=>dist(p,c)));
+      if(d>bestDist){bestDist=d;best=p;}
+    }
+    centers.push(best);
+  }
+
+  for(let iter=0;iter<12;iter++){
+    const sums=centers.map(()=>[0,0,0,0]);
+
+    for(const p of points){
+      const k=nearest(p,centers);
+      for(let j=0;j<3;j++)sums[k][j]+=p[j];
+      sums[k][3]++;
+    }
+
+    for(let k=0;k<5;k++){
+      if(sums[k][3]){
+        centers[k]=sums[k].slice(0,3).map(
+          v=>v/sums[k][3]
+        );
+      }
+    }
+  }
+
+  return grid.map(row=>row.map(
+    p=>nearest(p,centers)
+  ));
+}
+
+function dist(a,b){
+  return (a[0]-b[0])**2+
+         (a[1]-b[1])**2+
+         (a[2]-b[2])**2;
+}
+
+function nearest(p,centers){
+  let k=0,d=Infinity;
+  centers.forEach((c,i)=>{
+    const nd=dist(p,c);
+    if(nd<d){d=nd;k=i;}
+  });
+  return k;
+}
+
+// Ermittelt alle waagerechten und senkrechten Reihen.
+function evaluate(g){
+  let max=0,total=0;
+  const matched=new Set();
+
+  function check(cells){
+    if(cells.length>=3){
+      max=Math.max(max,cells.length);
+      total+=cells.length;
+      cells.forEach(([r,c])=>matched.add(r+","+c));
+    }
+  }
+
+  for(let r=0;r<7;r++){
+    let run=[];
+    for(let c=0;c<=7;c++){
+      if(c<7 && (run.length===0 ||
+        g[r][c]===g[r][run[0][1]])){
+        run.push([r,c]);
+      }else{
+        check(run);
+        run=c<7?[[r,c]]:[];
+      }
+    }
+  }
+
+  for(let c=0;c<7;c++){
+    let run=[];
+    for(let r=0;r<=7;r++){
+      if(r<7 && (run.length===0 ||
+        g[r][c]===g[run[0][0]][c])){
+        run.push([r,c]);
+      }else{
+        check(run);
+        run=r<7?[[r,c]]:[];
+      }
+    }
+  }
+
+  return {max,total:matched.size};
+}
+
+function findBestMove(g,a,b){
+  let best=null;
+
+  for(let r=0;r<7;r++){
+    for(let c=0;c<7;c++){
+      const neighbors=[[r+1,c],[r,c+1]];
+
+      for(const [rr,cc] of neighbors){
+        if(rr>=7||cc>=7)continue;
+
+        const test=g.map(row=>row.slice());
+
+        [test[r][c],test[rr][cc]]=
+        [test[rr][cc],test[r][c]];
+
+        const score=evaluate(test);
+
+        if(score.max<3)continue;
+
+        const candidate={
+          r,c,rr,cc,
+          max:score.max,
+          total:score.total
+        };
+
+        if(!best||
+          candidate.max>best.max||
+          (candidate.max===best.max&&
+           candidate.total>best.total)){
+          best=candidate;
+        }
+      }
+    }
+  }
+
+  if(!best){
+    message("Kein sicher erkannter Zug gefunden.");
+    result.textContent=
+      "Kein Zug mit mindestens 3 gleichen Steinen erkannt. Bitte erneut scannen.";
+    return;
+  }
+
+  const size=(b.x-a.x)/7;
+  const h=(b.y-a.y)/7;
+
+  const p1={
+    x:a.x+(best.c+.5)*size,
+    y:a.y+(best.r+.5)*h
+  };
+  const p2={
+    x:a.x+(best.cc+.5)*size,
+    y:a.y+(best.rr+.5)*h
+  };
+
+  drawArrow(p1,p2);
+
+  const type=best.max>=5?"5er-Kombination":
+             best.max===4?"4er-Kombination":
+             "3er-Kombination";
+
+  message("Bester möglicher Zug gefunden!");
+
+  result.innerHTML=
+    "<strong>🎯 Empfehlung: "+type+"</strong><br>"+
+    "Tausche Reihe "+(best.r+1)+
+    ", Spalte "+(best.c+1)+
+    " mit Reihe "+(best.rr+1)+
+    ", Spalte "+(best.cc+1)+
+    ".<br>Erkannte Kombination: "+
+    best.max+" gleiche Steine.";
+}
+
+function drawGrid(a,b){
+  const w=(b.x-a.x)/7;
+  const h=(b.y-a.y)/7;
+
+  ctx.strokeStyle="#ffffff99";
+  ctx.lineWidth=3;
+
+  for(let i=0;i<=7;i++){
+    ctx.beginPath();
+    ctx.moveTo(a.x+i*w,a.y);
+    ctx.lineTo(a.x+i*w,b.y);
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.moveTo(a.x,a.y+i*h);
+    ctx.lineTo(b.x,a.y+i*h);
+    ctx.stroke();
+  }
+}
+
+function drawArrow(p1,p2){
+  const angle=Math.atan2(p2.y-p1.y,p2.x-p1.x);
+  const head=24;
+
+  ctx.strokeStyle="#00ff66";
+  ctx.fillStyle="#00ff66";
+  ctx.lineWidth=12;
+  ctx.lineCap="round";
+
+  ctx.beginPath();
+  ctx.moveTo(p1.x,p1.y);
+  ctx.lineTo(p2.x,p2.y);
+  ctx.stroke();
+
+  ctx.beginPath();
+  ctx.moveTo(p2.x,p2.y);
+  ctx.lineTo(
+    p2.x-head*Math.cos(angle-.5),
+    p2.y-head*Math.sin(angle-.5)
+  );
+  ctx.lineTo(
+    p2.x-head*Math.cos(angle+.5),
+    p2.y-head*Math.sin(angle+.5)
+  );
+  ctx.closePath();
+  ctx.fill();
+}
 </script>
-</main>
 </body>
 </html>
