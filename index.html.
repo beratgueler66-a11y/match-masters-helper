@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Match Masters Helfer</title>
+<style>
+body {
+  background:#101827;
+  color:white;
+  font-family:Arial;
+  text-align:center;
+  padding:15px;
+}
+video {
+  width:100%;
+  border-radius:15px;
+  background:black;
+}
+button {
+  padding:16px;
+  margin:10px;
+  border:0;
+  border-radius:12px;
+  background:#38bdf8;
+  font-size:17px;
+}
+</style>
+</head>
+<body>
+<h2>🎮 Match Masters Helfer</h2>
+<p>Richte die Kamera auf dein Spielfeld.</p>
+<video id="cam" autoplay playsinline></video>
+<br>
+<button onclick="startCamera()">Kamera starten</button>
+<p id="status">Bereit</p>
+
+<script>
+async function startCamera() {
+ try {
+  const stream = await navigator.mediaDevices.getUserMedia({
+   video:{facingMode:"environment"},
+   audio:false
+  });
+  document.getElementById("cam").srcObject=stream;
+  document.getElementById("status").innerText="Kamera läuft!";
+ } catch(e) {
+  document.getElementById("status").innerText=
+  "Kamerafehler: "+e.message;
+ }
+}
+</script>
+</body>
+</html>
