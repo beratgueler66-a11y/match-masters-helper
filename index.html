@@ -1,267 +1,326 @@
-<!doctype html>
+<!DOCTYPE html>
 <html lang="de">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Match Masters Helper</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Match Masters Auto Helper</title>
 <style>
 *{box-sizing:border-box}
 body{
-  background:#111827;color:white;
-  font-family:Arial,sans-serif;
-  padding:15px;margin:0
+  margin:0;padding:14px;background:#111827;
+  color:white;font-family:Arial,sans-serif
 }
-main{max-width:700px;margin:auto}
-h2{color:#60a5fa}
+main{max-width:650px;margin:auto}
+h2{color:#60a5fa;text-align:center}
 .camera{
   position:relative;width:100%;
-  overflow:hidden;border-radius:12px;
+  border-radius:14px;overflow:hidden;
   background:#000;line-height:0
 }
-video{width:100%;height:auto;display:block}
+video{width:100%;display:block}
 canvas{
-  position:absolute;inset:0;
-  width:100%;height:100%;
-  touch-action:manipulation
+  position:absolute;inset:0;width:100%;
+  height:100%;touch-action:manipulation
 }
 button{
-  padding:13px;margin:5px 2px;
-  border:0;border-radius:9px;
-  background:#60a5fa;color:#111827;
-  font-size:15px;font-weight:bold
+  width:100%;padding:16px;margin-top:9px;
+  border:0;border-radius:12px;
+  font-size:17px;font-weight:bold;
+  background:#60a5fa;color:#111827
 }
-button:disabled{opacity:.4}
-#status,#result{
-  background:#334155;padding:13px;
-  border-radius:10px;line-height:1.5
+#start{background:#22c55e}
+#stop{background:#ef4444;color:white}
+#calibrate{background:#fbbf24}
+#result{
+  margin-top:12px;padding:18px;
+  border-radius:14px;background:#334155;
+  text-align:center;min-height:100px
 }
-small{color:#cbd5e1}
+#move{font-size:30px;font-weight:bold}
+#details{font-size:14px;margin-top:8px}
+#status{text-align:center;color:#cbd5e1}
+small{color:#cbd5e1;line-height:1.5}
 </style>
 </head>
 <body>
 <main>
-<h2>🎮 Match Masters Zughelfer</h2>
-<p>Richte Handy 2 gerade auf das 7×7-Spielfeld von Handy 1.</p>
+<h2>🎮 MATCH MASTERS HELPER</h2>
 
 <div class="camera">
-  <video id="video" autoplay playsinline muted></video>
-  <canvas id="canvas"></canvas>
+  <video id="video" autoplay muted playsinline></video>
+  <canvas id="overlay"></canvas>
 </div>
 
-<button id="start">📷 Kamera starten</button>
-<button id="scan" disabled>Spielfeld scannen</button>
-<button id="reset">Neu kalibrieren</button>
+<button id="start">▶️ AUTO-SCAN STARTEN</button>
+<button id="calibrate">📐 SPIELFELD EINSTELLEN</button>
+<button id="stop">■ STOPP</button>
 
-<p id="status">Bereit. Starte zuerst die Kamera.</p>
-<div id="result">Noch kein Zug berechnet.</div>
+<div id="result">
+  <div id="move">BEREIT</div>
+  <div id="details">Starte die Kamera und stelle das Spielfeld ein.</div>
+</div>
+<p id="status">Warte auf Kamera ...</p>
 <small>
-Hinweis: Dies ist eine experimentelle Farberkennung.
-Spezialsteine, Hindernisse und Effekte können die Erkennung beeinflussen.
+Die Erkennung ist experimentell. Spezialsteine, Hindernisse,
+Animationen und ungenaue Kamerabilder können zu falschen
+Empfehlungen führen. Der Helfer steuert das Spiel nicht selbst.
 </small>
 </main>
 
 <script>
 const video=document.getElementById("video");
-const canvas=document.getElementById("canvas");
-const ctx=canvas.getContext("2d",{willReadFrequently:true});
-const status=document.getElementById("status");
-const result=document.getElementById("result");
+const canvas=document.getElementById("overlay");
+const ctx=canvas.getContext("2d");
+const moveText=document.getElementById("move");
+const details=document.getElementById("details");
+const statusText=document.getElementById("status");
+
+const off=document.createElement("canvas");
+const offCtx=off.getContext("2d",{willReadFrequently:true});
 
 let stream=null;
+let timer=null;
 let corners=[];
-let board=null;
-let frozen=false;
+let calibrating=false;
+let audioContext=null;
+let lastMove="";
+let scanning=false;
 
-function message(t){status.textContent=t;}
+function status(t){
+  statusText.textContent=t;
+}
+
+function resize(){
+  if(!video.videoWidth)return;
+  canvas.width=video.videoWidth;
+  canvas.height=video.videoHeight;
+}
 
 document.getElementById("start").onclick=async()=>{
   try{
-    stream=await navigator.mediaDevices.getUserMedia({
-      video:{facingMode:{ideal:"environment"}},
-      audio:false
-    });
-    video.srcObject=stream;
-    await video.play();
+    if(!stream){
+      stream=await navigator.mediaDevices.getUserMedia({
+        video:{
+          facingMode:{ideal:"environment"},
+          width:{ideal:1280},
+          height:{ideal:720}
+        },
+        audio:false
+      });
+      video.srcObject=stream;
+      await video.play();
+    }
 
-    canvas.width=video.videoWidth;
-    canvas.height=video.videoHeight;
+    resize();
 
-    document.getElementById("scan").disabled=false;
-    message("Kamera läuft. Richte sie gerade auf das Spielfeld.");
+    if(corners.length!==4){
+      calibrating=true;
+      status("Bitte zuerst alle vier Spielfeldecken markieren.");
+      moveText.textContent="FELD EINSTELLEN";
+      return;
+    }
+
+    startScanning();
   }catch(e){
-    message("Kamerafehler: "+e.message);
+    status("Kamerafehler: "+e.message);
   }
 };
 
-document.getElementById("scan").onclick=()=>{
-  if(!video.videoWidth)return;
-
-  canvas.width=video.videoWidth;
-  canvas.height=video.videoHeight;
-  ctx.drawImage(video,0,0,canvas.width,canvas.height);
-
+document.getElementById("calibrate").onclick=()=>{
+  if(!video.videoWidth){
+    status("Bitte zuerst die Kamera starten.");
+    return;
+  }
+  resize();
+  stopScanning();
   corners=[];
-  board=null;
-  frozen=true;
-  result.textContent="";
-
-  message("Tippe auf die linke obere Ecke des Spielfelds.");
-};
-
-document.getElementById("reset").onclick=()=>{
-  corners=[];
-  board=null;
-  frozen=false;
-  ctx.clearRect(0,0,canvas.width,canvas.height);
-  result.textContent="Noch kein Zug berechnet.";
-  message("Bereit für einen neuen Scan.");
+  calibrating=true;
+  lastMove="";
+  moveText.textContent="4 ECKEN";
+  details.textContent="Tippe: oben links, oben rechts, unten rechts, unten links.";
+  status("Ecke 1 von 4: oben links antippen.");
+  drawCalibration();
 };
 
 canvas.addEventListener("click",e=>{
-  if(!frozen)return;
+  if(!calibrating)return;
 
   const r=canvas.getBoundingClientRect();
   const x=(e.clientX-r.left)*canvas.width/r.width;
   const y=(e.clientY-r.top)*canvas.height/r.height;
 
   corners.push({x,y});
+  drawCalibration();
 
-  ctx.fillStyle="#00ff88";
-  ctx.beginPath();
-  ctx.arc(x,y,12,0,Math.PI*2);
-  ctx.fill();
-
-  if(corners.length===1){
-    message("Jetzt auf die rechte untere Ecke des Spielfelds tippen.");
-    return;
-  }
-
-  if(corners.length===2){
-    const a=corners[0],b=corners[1];
-
-    if(b.x-a.x<50||b.y-a.y<50){
-      corners=[];
-      message("Ungültige Auswahl. Bitte erneut scannen.");
-      return;
-    }
-
-    board=readBoard(a,b);
-    drawGrid(a,b);
-    findBestMove(board,a,b);
+  if(corners.length<4){
+    const labels=[
+      "oben links","oben rechts",
+      "unten rechts","unten links"
+    ];
+    status("Ecke "+(corners.length+1)+
+      " von 4: "+labels[corners.length]+" antippen.");
+  }else{
+    calibrating=false;
+    status("Spielfeld eingestellt. Auto-Scan kann starten.");
+    moveText.textContent="BEREIT";
+    details.textContent="Drücke AUTO-SCAN STARTEN.";
+    drawCalibration();
   }
 });
 
-function readBoard(a,b){
-  const grid=[];
-  const w=(b.x-a.x)/7;
-  const h=(b.y-a.y)/7;
+function drawCalibration(){
+  ctx.clearRect(0,0,canvas.width,canvas.height);
+  ctx.fillStyle="#22ff88";
+  ctx.strokeStyle="#22ff88";
+  ctx.lineWidth=5;
 
-  for(let row=0;row<7;row++){
-    grid[row]=[];
+  corners.forEach((p,i)=>{
+    ctx.beginPath();
+    ctx.arc(p.x,p.y,10,0,Math.PI*2);
+    ctx.fill();
+    ctx.fillStyle="white";
+    ctx.font="bold 22px Arial";
+    ctx.fillText(String(i+1),p.x+12,p.y-12);
+    ctx.fillStyle="#22ff88";
+  });
 
-    for(let col=0;col<7;col++){
-      const cx=a.x+(col+.5)*w;
-      const cy=a.y+(row+.5)*h;
+  if(corners.length>1){
+    ctx.beginPath();
+    ctx.moveTo(corners[0].x,corners[0].y);
+    corners.slice(1).forEach(p=>ctx.lineTo(p.x,p.y));
+    if(corners.length===4)ctx.closePath();
+    ctx.stroke();
+  }
+}
 
-      const size=5;
-      const data=ctx.getImageData(
-        Math.max(0,Math.round(cx-size/2)),
-        Math.max(0,Math.round(cy-size/2)),
-        size,size
+function startScanning(){
+  if(timer)clearInterval(timer);
+  scanning=true;
+  audioContext=audioContext||
+    new (window.AudioContext||window.webkitAudioContext)();
+
+  status("AUTO-SCAN läuft – Prüfung alle 1,5 Sekunden.");
+  scan();
+  timer=setInterval(scan,1500);
+}
+
+function stopScanning(){
+  scanning=false;
+  if(timer)clearInterval(timer);
+  timer=null;
+}
+
+document.getElementById("stop").onclick=()=>{
+  stopScanning();
+  if(stream){
+    stream.getTracks().forEach(t=>t.stop());
+    stream=null;
+  }
+  video.srcObject=null;
+  ctx.clearRect(0,0,canvas.width,canvas.height);
+  status("Gestoppt.");
+  moveText.textContent="STOPP";
+};
+
+function pointAt(u,v){
+  const [tl,tr,br,bl]=corners;
+  return {
+    x:(1-u)*(1-v)*tl.x+u*(1-v)*tr.x+
+      u*v*br.x+(1-u)*v*bl.x,
+    y:(1-u)*(1-v)*tl.y+u*(1-v)*tr.y+
+      u*v*br.y+(1-u)*v*bl.y
+  };
+}
+
+function getBoard(){
+  const w=video.videoWidth,h=video.videoHeight;
+  off.width=w;off.height=h;
+  offCtx.drawImage(video,0,0,w,h);
+
+  const raw=[];
+  for(let r=0;r<7;r++){
+    raw[r]=[];
+    for(let c=0;c<7;c++){
+      const p=pointAt((c+.5)/7,(r+.5)/7);
+      const x=Math.round(p.x),y=Math.round(p.y);
+      const size=7;
+      const data=offCtx.getImageData(
+        Math.max(0,x-3),Math.max(0,y-3),size,size
       ).data;
 
-      let rr=0,gg=0,bb=0,n=0;
-
+      let R=0,G=0,B=0,n=0;
       for(let i=0;i<data.length;i+=4){
-        rr+=data[i];
-        gg+=data[i+1];
-        bb+=data[i+2];
-        n++;
+        R+=data[i];G+=data[i+1];B+=data[i+2];n++;
       }
-
-      grid[row][col]=[
-        rr/n,gg/n,bb/n
-      ];
+      raw[r][c]=[R/n,G/n,B/n];
     }
   }
-
-  return clusterColors(grid);
+  return cluster(raw);
 }
 
-// Gruppiert ähnliche Farben automatisch.
-function clusterColors(grid){
-  const points=grid.flat();
-  const centers=[points[0]];
-
-  while(centers.length<5){
-    let best=null,bestDist=-1;
-
-    for(const p of points){
-      const d=Math.min(...centers.map(c=>dist(p,c)));
-      if(d>bestDist){bestDist=d;best=p;}
-    }
-    centers.push(best);
-  }
-
-  for(let iter=0;iter<12;iter++){
-    const sums=centers.map(()=>[0,0,0,0]);
-
-    for(const p of points){
-      const k=nearest(p,centers);
-      for(let j=0;j<3;j++)sums[k][j]+=p[j];
-      sums[k][3]++;
-    }
-
-    for(let k=0;k<5;k++){
-      if(sums[k][3]){
-        centers[k]=sums[k].slice(0,3).map(
-          v=>v/sums[k][3]
-        );
-      }
-    }
-  }
-
-  return grid.map(row=>row.map(
-    p=>nearest(p,centers)
-  ));
-}
-
-function dist(a,b){
+function distance(a,b){
   return (a[0]-b[0])**2+
          (a[1]-b[1])**2+
          (a[2]-b[2])**2;
 }
 
 function nearest(p,centers){
-  let k=0,d=Infinity;
+  let best=0,d=Infinity;
   centers.forEach((c,i)=>{
-    const nd=dist(p,c);
-    if(nd<d){d=nd;k=i;}
+    const nd=distance(p,c);
+    if(nd<d){d=nd;best=i;}
   });
-  return k;
+  return best;
 }
 
-// Ermittelt alle waagerechten und senkrechten Reihen.
-function evaluate(g){
-  let max=0,total=0;
-  const matched=new Set();
+function cluster(raw){
+  const pts=raw.flat();
+  let centers=[pts[0]];
 
-  function check(cells){
-    if(cells.length>=3){
-      max=Math.max(max,cells.length);
-      total+=cells.length;
-      cells.forEach(([r,c])=>matched.add(r+","+c));
+  while(centers.length<5){
+    let far=pts[0],max=-1;
+    for(const p of pts){
+      const d=Math.min(...centers.map(c=>distance(p,c)));
+      if(d>max){max=d;far=p;}
     }
+    centers.push(far);
   }
+
+  for(let it=0;it<10;it++){
+    const sums=centers.map(()=>[0,0,0,0]);
+    pts.forEach(p=>{
+      const k=nearest(p,centers);
+      for(let j=0;j<3;j++)sums[k][j]+=p[j];
+      sums[k][3]++;
+    });
+    centers=sums.map((s,i)=>s[3]?
+      s.slice(0,3).map(v=>v/s[3]):centers[i]);
+  }
+
+  return raw.map(row=>row.map(p=>nearest(p,centers)));
+}
+
+// Bewertet Reihen und Spalten nach einem möglichen Tausch.
+function findMatches(g,swapA,swapB){
+  const runs=[];
+  const add=(cells)=>{
+    if(cells.length>=3 &&
+      cells.some(([r,c])=>
+        (r===swapA[0]&&c===swapA[1])||
+        (r===swapB[0]&&c===swapB[1])
+      )){
+      runs.push(cells);
+    }
+  };
 
   for(let r=0;r<7;r++){
     let run=[];
     for(let c=0;c<=7;c++){
-      if(c<7 && (run.length===0 ||
+      if(c<7&&(run.length===0||
         g[r][c]===g[r][run[0][1]])){
         run.push([r,c]);
       }else{
-        check(run);
+        add(run);
         run=c<7?[[r,c]]:[];
       }
     }
@@ -270,137 +329,140 @@ function evaluate(g){
   for(let c=0;c<7;c++){
     let run=[];
     for(let r=0;r<=7;r++){
-      if(r<7 && (run.length===0 ||
+      if(r<7&&(run.length===0||
         g[r][c]===g[run[0][0]][c])){
         run.push([r,c]);
       }else{
-        check(run);
+        add(run);
         run=r<7?[[r,c]]:[];
       }
     }
   }
 
-  return {max,total:matched.size};
+  return runs;
 }
 
-function findBestMove(g,a,b){
+function bestMove(g){
   let best=null;
 
   for(let r=0;r<7;r++){
     for(let c=0;c<7;c++){
-      const neighbors=[[r+1,c],[r,c+1]];
-
-      for(const [rr,cc] of neighbors){
+      for(const [rr,cc] of [[r+1,c],[r,c+1]]){
         if(rr>=7||cc>=7)continue;
+        if(g[r][c]===g[rr][cc])continue;
 
         const test=g.map(row=>row.slice());
-
         [test[r][c],test[rr][cc]]=
         [test[rr][cc],test[r][c]];
 
-        const score=evaluate(test);
+        const runs=findMatches(test,[r,c],[rr,cc]);
+        if(!runs.length)continue;
 
-        if(score.max<3)continue;
+        const max=Math.max(...runs.map(x=>x.length));
+        const total=new Set(runs.flat().map(
+          p=>p.join(",")
+        )).size;
 
-        const candidate={
-          r,c,rr,cc,
-          max:score.max,
-          total:score.total
+        const score={
+          r,c,rr,cc,max,total,
+          priority:max>=5?3:max===4?2:1
         };
 
         if(!best||
-          candidate.max>best.max||
-          (candidate.max===best.max&&
-           candidate.total>best.total)){
-          best=candidate;
+          score.priority>best.priority||
+          (score.priority===best.priority&&
+           score.total>best.total)){
+          best=score;
         }
       }
     }
   }
-
-  if(!best){
-    message("Kein sicher erkannter Zug gefunden.");
-    result.textContent=
-      "Kein Zug mit mindestens 3 gleichen Steinen erkannt. Bitte erneut scannen.";
-    return;
-  }
-
-  const size=(b.x-a.x)/7;
-  const h=(b.y-a.y)/7;
-
-  const p1={
-    x:a.x+(best.c+.5)*size,
-    y:a.y+(best.r+.5)*h
-  };
-  const p2={
-    x:a.x+(best.cc+.5)*size,
-    y:a.y+(best.rr+.5)*h
-  };
-
-  drawArrow(p1,p2);
-
-  const type=best.max>=5?"5er-Kombination":
-             best.max===4?"4er-Kombination":
-             "3er-Kombination";
-
-  message("Bester möglicher Zug gefunden!");
-
-  result.innerHTML=
-    "<strong>🎯 Empfehlung: "+type+"</strong><br>"+
-    "Tausche Reihe "+(best.r+1)+
-    ", Spalte "+(best.c+1)+
-    " mit Reihe "+(best.rr+1)+
-    ", Spalte "+(best.cc+1)+
-    ".<br>Erkannte Kombination: "+
-    best.max+" gleiche Steine.";
+  return best;
 }
 
-function drawGrid(a,b){
-  const w=(b.x-a.x)/7;
-  const h=(b.y-a.y)/7;
+function drawArrow(a,b){
+  ctx.clearRect(0,0,canvas.width,canvas.height);
+  const x1=a.x,y1=a.y,x2=b.x,y2=b.y;
+  const angle=Math.atan2(y2-y1,x2-x1);
+  const head=30;
 
-  ctx.strokeStyle="#ffffff99";
-  ctx.lineWidth=3;
-
-  for(let i=0;i<=7;i++){
-    ctx.beginPath();
-    ctx.moveTo(a.x+i*w,a.y);
-    ctx.lineTo(a.x+i*w,b.y);
-    ctx.stroke();
-
-    ctx.beginPath();
-    ctx.moveTo(a.x,a.y+i*h);
-    ctx.lineTo(b.x,a.y+i*h);
-    ctx.stroke();
-  }
-}
-
-function drawArrow(p1,p2){
-  const angle=Math.atan2(p2.y-p1.y,p2.x-p1.x);
-  const head=24;
-
-  ctx.strokeStyle="#00ff66";
-  ctx.fillStyle="#00ff66";
-  ctx.lineWidth=12;
+  ctx.lineWidth=15;
+  ctx.strokeStyle="#00ff55";
   ctx.lineCap="round";
-
   ctx.beginPath();
-  ctx.moveTo(p1.x,p1.y);
-  ctx.lineTo(p2.x,p2.y);
+  ctx.moveTo(x1,y1);
+  ctx.lineTo(x2,y2);
   ctx.stroke();
 
+  ctx.fillStyle="#00ff55";
   ctx.beginPath();
-  ctx.moveTo(p2.x,p2.y);
-  ctx.lineTo(
-    p2.x-head*Math.cos(angle-.5),
-    p2.y-head*Math.sin(angle-.5)
-  );
-  ctx.lineTo(
-    p2.x-head*Math.cos(angle+.5),
-    p2.y-head*Math.sin(angle+.5)
-  );
+  ctx.moveTo(x2,y2);
+  ctx.lineTo(x2-head*Math.cos(angle-.55),
+             y2-head*Math.sin(angle-.55));
+  ctx.lineTo(x2-head*Math.cos(angle+.55),
+             y2-head*Math.sin(angle+.55));
   ctx.closePath();
   ctx.fill();
+
+  [a,b].forEach(p=>{
+    ctx.beginPath();
+    ctx.arc(p.x,p.y,20,0,Math.PI*2);
+    ctx.strokeStyle="#ffffff";
+    ctx.lineWidth=5;
+    ctx.stroke();
+  });
+}
+
+function beep(){
+  if(!audioContext)return;
+  const osc=audioContext.createOscillator();
+  const gain=audioContext.createGain();
+  osc.connect(gain);
+  gain.connect(audioContext.destination);
+  osc.frequency.value=880;
+  gain.gain.value=.12;
+  osc.start();
+  osc.stop(audioContext.currentTime+.16);
+}
+
+function scan(){
+  if(!scanning||!video.videoWidth||corners.length!==4)return;
+
+  try{
+    const g=getBoard();
+    const best=bestMove(g);
+
+    ctx.clearRect(0,0,canvas.width,canvas.height);
+
+    if(!best){
+      moveText.textContent="KEIN ZUG";
+      details.textContent="Kein sicher erkannter 3er-, 4er- oder 5er-Zug.";
+      status("Suche weiter ...");
+      lastMove="";
+      return;
+    }
+
+    const a=pointAt((best.c+.5)/7,(best.r+.5)/7);
+    const b=pointAt((best.cc+.5)/7,(best.rr+.5)/7);
+    drawArrow(a,b);
+
+    const type=best.max>=5?"5ER!":best.max===4?"4ER!":"3ER";
+    const key=[best.r,best.c,best.rr,best.cc,best.max].join("-");
+
+    moveText.textContent=type;
+    moveText.style.color=best.max>=4?"#4ade80":"#fbbf24";
+    details.textContent=
+      "Tausche die beiden Steine am grünen Pfeil.";
+
+    status("Zug erkannt – prüfe das Spielfeld.");
+
+    if(key!==lastMove){
+      beep();
+      lastMove=key;
+    }
+  }catch(e){
+    status("Scanfehler: "+e.message);
+  }
 }
 </script>
 </body>
